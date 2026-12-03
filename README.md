@@ -1,7 +1,7 @@
 # Trabalho_ResMat_2026.3
 import numpy as np
 import matplotlib.pyplot as plt
-
+# -----Parte 1------
 def viga(L, a, w, P, N):
     """A em x=0, B em x=L, balanço a. w: carga no vão (t/m), P: carga na ponta (t)."""
     # Reações: ΣM_A = 0 e ΣFy = 0
@@ -92,3 +92,102 @@ dif_r = abs(Mp_r - abs(Mn_r)); kr = dif_r.argmin(); a_opt = a_ref[kr]
 print(f'Refinado (0,05): a = {a_opt:.2f} m | |M+| = {Mp_r[kr]:.3f}, |M-| = {abs(Mn_r[kr]):.3f}, dif = {dif_r[kr]:.3f}')
 x, q, Q, M, VA, VB = viga(L, a_opt, w, P, 600)
 diagramas(x, Q, M, f'a = {a_opt:.2f} m')
+# ------Parte 2 -------
+import numpy as np
+import matplotlib.pyplot as plt
+
+# ---------- Dados ----------
+nos = np.array([[0., 0.], [2., 0.], [2., 2.], [0., 2.]])           # A, B, C, D (m)
+nomes_nos = ['A', 'B', 'C', 'D']
+barras = [(0, 1), (1, 2), (2, 3), (3, 0), (0, 2)]                   # AB, BC, CD, DA, AC
+nomes_barras = ['AB', 'BC', 'CD', 'DA', 'AC']
+iA, iB, iC = 0, 1, 2                                                # A: fixo | B: móvel | C: carga
+d, E = 15e-3, 200e9                                                 # diâmetro (m), módulo de elasticidade (Pa)
+Area = np.pi*d**2/4
+P0 = 8e3                                                            # N
+
+def analisa(theta_graus, P=P0):
+    th = np.radians(theta_graus)
+    Fx, Fy = P*np.cos(th), -P*np.sin(th)       # sentido horário a partir da horizontal
+    nn, nb = len(nos), len(barras)
+
+    # Reações por equilíbrio global (ΣM_A = 0, ΣFx = 0, ΣFy = 0)
+    xC, yC = nos[iC]; xB = nos[iB, 0]
+    VB = -(xC*Fy - yC*Fx)/xB
+    HA = -Fx
+    VA = -Fy - VB
+
+    # Sistema M u = -b   (u = [HA, VA, VB, N_1 ... N_nb])
+    M = np.zeros((2*nn, 3+nb))
+    M[2*iA, 0] = 1; M[2*iA+1, 1] = 1; M[2*iB+1, 2] = 1
+    L = np.zeros(nb); e = np.zeros((nb, 2))
+    for j, (i1, i2) in enumerate(barras):
+        vec = nos[i2] - nos[i1]
+        L[j] = np.linalg.norm(vec); e[j] = vec/L[j]
+        M[2*i1:2*i1+2, 3+j] = e[j]             # barra tracionada puxa o nó 1 em direção ao 2
+        M[2*i2:2*i2+2, 3+j] = -e[j]            # e o nó 2 em direção ao 1
+    b = np.zeros(2*nn); b[2*iC], b[2*iC+1] = Fx, Fy
+    u = np.linalg.solve(M, -b)
+
+    N = u[3:]; N[abs(N) < 1e-6] = 0.0
+    return dict(reac=u[:3], reac_eq=np.array([HA, VA, VB]), N=N,
+                sigma=N/Area, dL=N*L/(E*Area), L=L, e=e)
+
+def deslocamentos(dL, e):
+    """Compatibilidade: dL_j = e_j · (u_i2 - u_i1). Restrições: uAx = uAy = uBy = 0."""
+    nn, nb = len(nos), len(barras)
+    G = np.zeros((nb, 2*nn))
+    for j, (i1, i2) in enumerate(barras):
+        G[j, 2*i1:2*i1+2] = -e[j]; G[j, 2*i2:2*i2+2] = e[j]
+    fixos = [2*iA, 2*iA+1, 2*iB+1]
+    livres = [k for k in range(2*nn) if k not in fixos]
+    u = np.zeros(2*nn)
+    u[livres] = np.linalg.solve(G[:, livres], dL)
+    return u.reshape(nn, 2)
+
+def desenha(un=None, fator=0, titulo=''):
+    for (i1, i2) in barras:
+        plt.plot(*zip(nos[i1], nos[i2]), 'k-o')
+    if un is not None:
+        nd = nos + fator*un
+        for (i1, i2) in barras:
+            plt.plot(*zip(nd[i1], nd[i2]), 'r--o')
+    for nm, p in zip(nomes_nos, nos): plt.text(p[0]-.1, p[1]+.08, nm)
+    plt.axis('equal'); plt.grid(); plt.xlabel('x (m)'); plt.ylabel('y (m)'); plt.title(titulo)
+
+# ---------- (a) caso original (θ = 60°) ----------
+r = analisa(60)
+print('Reações (global)  [HA, VA, VB] kN:', r['reac_eq']/1e3)
+print('Reações (sistema) [HA, VA, VB] kN:', r['reac']/1e3)
+print(f"{'Barra':5s}{'N (kN)':>10s}{'σ (MPa)':>10s}{'ΔL (mm)':>10s}  Estado")
+for j, nm in enumerate(nomes_barras):
+    N, s, dl = r['N'][j], r['sigma'][j], r['dL'][j]
+    tipo = 'nula' if N == 0 else ('tração (alonga)' if N > 0 else 'compressão (encurta)')
+    print(f"{nm:5s}{N/1e3:10.3f}{s/1e6:10.2f}{dl*1e3:10.4f}  {tipo}")
+desenha(titulo='Treliça'); plt.show()
+
+# ---------- (c) variação de θ ----------
+thetas = np.arange(0, 90 + 1e-9, 5)
+dLs, uC = [], []
+for th in thetas:
+    r = analisa(th)
+    dLs.append(r['dL'])
+    uC.append(deslocamentos(r['dL'], r['e'])[iC])
+dLs, uC = np.array(dLs), np.array(uC)
+
+for j, nm in enumerate(nomes_barras):
+    plt.plot(thetas, dLs[:, j]*1e3, 'o-', label=nm)
+plt.xlabel('θ (°)'); plt.ylabel('ΔL (mm)'); plt.grid(); plt.legend(); plt.show()
+
+# ---------- (d) deslocamentos do nó C ----------
+ures = np.hypot(uC[:, 0], uC[:, 1])
+plt.plot(thetas, uC[:, 0]*1e3, 'o-', label='uCx'); plt.plot(thetas, uC[:, 1]*1e3, 's-', label='uCy')
+plt.plot(thetas, ures*1e3, 'k^-', label='uC (resultante)')
+plt.xlabel('θ (°)'); plt.ylabel('deslocamento do nó C (mm)'); plt.grid(); plt.legend(); plt.show()
+
+k = ures.argmax()
+print(f'Maior deslocamento resultante: θ = {thetas[k]:.0f}°, uC = {ures[k]*1e3:.4f} mm')
+r = analisa(thetas[k]); un = deslocamentos(r['dL'], r['e'])
+fator = 0.15*2.0/ures[k]                       # deslocamento ampliado ≈ 15% do lado da treliça
+desenha(un, fator, f'θ = {thetas[k]:.0f}°  (fator de ampliação = {fator:.0f})'); plt.show()
+print('Deslocamentos dos nós (mm):'); print(np.round(un*1e3, 4))
